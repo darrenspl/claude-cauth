@@ -8,7 +8,8 @@ on:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    # GitHub's newest Ubuntu has no Python 3.9. Other build servers keep their own label.
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
