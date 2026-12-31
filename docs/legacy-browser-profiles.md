@@ -16,7 +16,8 @@ external changes, so review the recovery prompt and close other sessions first.
 
 Browser login requires the terminal UI to exit before the official client starts. Failed
 or cancelled renewal preserves prior state when recovery succeeds. A saved profile that
-fails verification remains available for renewal. Forget removes saved copies and rotation
+fails verification remains available for renewal. If Claude renewed that login during the
+failed check, the renewed copy is what stays saved. Forget removes saved copies and rotation
 backups without signing out the currently installed account.
 
 ## Limits

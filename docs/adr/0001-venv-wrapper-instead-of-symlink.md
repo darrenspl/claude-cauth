@@ -21,3 +21,13 @@ interpreter against the checkout. `CAUTH_VENV` and `CAUTH_BIN` can override thos
 Source updates take effect after restarting Cauth, without a build or reinstall. Moving
 or deleting the checkout breaks its launcher until installation is repeated from the new
 location. Dependencies remain separate from both system Python and repository contents.
+
+## Amendment, 2026-12-30
+
+On a machine where Cauth's code is edited, running the command from that checkout means one bad
+merge stops every Claude launch. Such a machine should run the managed copy of ADR 0006
+instead. `README.md` has the command. Source updates are then live only after the installer runs
+again. Other machines keep running from their checkout, since nobody edits there.
+
+The installer makes the launcher beside the old one, checks it, and moves it into place, so a
+launch never reads a half-written file and a failed check leaves the old launcher.

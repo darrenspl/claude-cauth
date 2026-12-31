@@ -27,3 +27,14 @@ the project has no browser UI or production deployment.
 Use scoped changes and preserve unrelated work. Native Windows/macOS behavior and real
 provider authorization require separate verification; Linux fixture results do not prove
 those flows. A syntactically accepted token is not proof of authentication.
+
+## Public copy
+
+The public repository gets snapshots, never a push of `main`. Run
+`scripts/publish-public.sh` to preview and `scripts/publish-public.sh --push` to publish.
+It needs a local `cauth.publicUrl` and a private word list; see the script header.
+
+On the maintainer's main machine the push address of the `github` remote is set to
+`DISABLED` on purpose, so that `git push github main` cannot send private history to the
+public repository. It is not a fault. Fetching still works. The publish script pushes by its
+own address, so it does not need this one, only the setup named above. To put it back, run `git config --unset remote.github.pushurl`; pushes then use the fetch address.

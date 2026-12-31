@@ -1,5 +1,7 @@
 # ADR 0008: long-lived OAuth tokens are the primary workflow
 
+**Status:** Accepted
+
 Accepted 2026-09-12.
 
 ## Decision
@@ -24,6 +26,15 @@ The official setup command owns the terminal, opens authorization and displays i
 Cauth accepts the copied token with echo disabled. There is no unsupported TTY scraping
 or inference of token identity/expiry. Verification uses the selected token through the
 same bounded Claude probe, with token-redacted errors.
+
+Amended 2026-12-26: on Linux and macOS, `cauth run` replaces its own process with Claude
+instead of waiting for a child. Cauth stays as the parent only when it must delete the
+temporary `--settings` file, when its menu must come back, and on Windows, which has no
+real process replacement.
+
+Amended 2026-12-29: settings given as text need no temporary file on Linux and macOS. With
+no account selected, `cauth run` starts Claude without a token and says so, and still
+removes inherited alternative authentication.
 
 ## Compatibility and testing
 

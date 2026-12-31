@@ -14,7 +14,7 @@ import diagnostics
 import tokenauth
 
 
-TOKEN = "sk-ant-oat01-FIXTURE-do-not-log-this-token"
+TOKEN = "sk-ant-oat01-FIXTURE-do-not-log-this-token".ljust(108, "x")
 FRAGMENT = "fixture-unprefixed-private-paste"
 
 
@@ -43,6 +43,7 @@ def test_login_retry_and_save_have_correlated_secret_free_diagnostics(monkeypatc
 
 def test_exception_text_locals_and_command_prompt_are_not_logged(monkeypatch):
     tokenauth.save("alias", TOKEN)
+    monkeypatch.setattr(cauth, "claude_executable", lambda: sys.executable)  # Never started.
     def fail(*args, **kw):
         raise PermissionError(13, FRAGMENT + TOKEN)
     monkeypatch.setattr(tokenauth.subprocess, "call", fail)
@@ -53,6 +54,26 @@ def test_exception_text_locals_and_command_prompt_are_not_logged(monkeypatch):
     error = next(item for item in records() if item["event"] == "operation.error")
     assert error["error_type"] == "PermissionError" and error["errno"] == 13
     assert error["frames"][-1]["function"] == "fail"
+
+
+def test_launch_records_whether_a_token_was_supplied(monkeypatch):
+    monkeypatch.setattr(cauth, "claude_executable", lambda: sys.executable)  # Never started.
+    monkeypatch.setattr(tokenauth.subprocess, "call", lambda *args, **kwargs: 0)
+    for supplied in (False, True):
+        if supplied:
+            tokenauth.save("private-account-alias", TOKEN)
+        monkeypatch.setenv("CAUTH_SHIM", "1")
+        assert tokenauth.run(["-p", FRAGMENT]) == 0
+        launch = [item for item in records() if item["event"] == "claude.launcher"][-1]
+        assert launch["token_supplied"] is supplied
+    monkeypatch.setenv("CAUTH_ALIAS", "private-unsaved-alias")
+    with pytest.raises(cauth.CauthError):
+        tokenauth.run(["-p", FRAGMENT])
+    rejected = [item for item in records() if item["event"] == "token.selection_rejected"][-1]
+    assert rejected["reason"] == "unknown_alias"
+    raw = diagnostics.read_recent()
+    for secret in (TOKEN, FRAGMENT, "private-account-alias", "private-unsaved-alias"):
+        assert secret not in raw
 
 
 def test_event_fields_are_allowlisted():
@@ -104,6 +125,16 @@ def test_logs_cli_is_read_only_and_shows_recent_events(capsys):
     diagnostics.event("test.event")
     assert cauth.main(["logs"]) == 0
     assert '"event":"test.event"' in capsys.readouterr().out
+
+
+def test_logs_with_a_damaged_byte_still_print(capsys):
+    diagnostics.event("test.event")
+    with diagnostics.path().open("ab") as stream:
+        stream.write(b"\xff\n")
+    diagnostics.event("test.later")
+    assert cauth.main(["logs"]) == 0
+    output = capsys.readouterr().out
+    assert "test.event" in output and "\\xff" in output and "test.later" in output
 
 
 def test_concurrent_threads_write_valid_complete_events():

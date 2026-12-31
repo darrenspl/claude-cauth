@@ -18,6 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import cauth  # noqa: E402
+import tokenauth  # noqa: E402
 
 # The five module attributes that must never point at the real home during a test.
 PATCHED_PATHS = (
@@ -60,6 +61,13 @@ def isolated_store(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("SHELL", "/bin/bash")
+    # A chat started by Cauth sets these. They change which account a launch picks.
+    # Bash runs the BASH_ENV file even with --norc, and that file could set HOME or PATH back.
+    for name in ("CAUTH_ALIAS", "CAUTH_SHIM", "BASH_ENV", "ZDOTDIR", "CLAUDE_CODE_SIMPLE", *tokenauth.AUTH_OVERRIDES):
+        monkeypatch.delenv(name, raising=False)
+    # A real takeover would turn pytest itself into Claude. test_launch_takeover.py covers it.
+    monkeypatch.setattr(tokenauth, "replace_process",
+                        lambda argv, env: tokenauth.subprocess.call(argv, env=env))
     return layout
 
 

@@ -17,6 +17,25 @@ there is no default hosting account or repository address. Use Git's credential 
 for private repositories instead of embedding credentials in the URL. Local-checkout
 installation does not require `CAUTH_REPO_URL`.
 
+### Keep the installed Cauth apart from a checkout you edit
+
+After `./install.sh`, `cauth` runs the files in that checkout. Every `claude` launch goes through
+them, so a bad merge or a half-done pull there can stop Claude. If you edit Cauth's code on this
+machine, give the command its own copy. Run this in the checkout:
+
+```bash
+CAUTH_REPO_URL="$(git remote get-url origin)" bash < install.sh
+```
+
+The `<` matters: it makes the installer clone `main` from that address into
+`~/.local/share/claude-cauth/app` and point `cauth` there. Your tokens and selection stay as
+they are. The `Application:` line of `cauth doctor` names the folder in use.
+
+- **Update:** new code is live only after you run the same command again.
+- **Go back:** run `./install.sh` in the checkout. That also happens when anyone runs it there
+  for another reason, so use the command above on such a machine.
+- Keep the checkout if other tools read files from it.
+
 ## Create and use tokens
 
 ```bash
@@ -40,10 +59,12 @@ instructions. Unknown surrounding text and ambiguous input are rejected without
 repeating authorization, and pasted text stays hidden.
 
 `cauth add <alias>` imports an already-generated token through the same hidden prompt.
-If generation already succeeded, use this to retry with the token you still have; another
-browser authorization is unnecessary. No token is accepted as a command-line argument.
+If generation already succeeded but saving failed, use this to retry with the token still on
+your screen; another browser authorization is unnecessary. No token is accepted as a command-line argument.
 Cauth saves syntactically accepted input privately; use Verify to establish whether the
-account accepts it. Parsing alone cannot prove that a copied token is complete or valid.
+account accepts it. Parsing alone cannot prove that a copied token is complete or valid. A token
+that is shorter than usual, or shorter than the one it replaces, is most often the first line
+of a wrapped one. Cauth then saves nothing until you paste the full token or type `yes`.
 
 Run `cauth` for the terminal UI. **a** creates a token, **i** imports one, **Enter** selects
 an alias, **c** launches Claude, **v** verifies the selected token, **l** renews the highlighted
@@ -55,8 +76,10 @@ from the account list; narrow terminals use shorter button labels for the same a
 The first token is selected automatically. Saving another token keeps the existing
 selection. Labels are user-supplied; a setup-token is opaque, so Cauth does not invent
 account email, subscription tier, refresh tokens, or exact expiration timestamps.
-Imported token age is unknown. Verification makes a bounded real request through Claude;
-selection alone does not claim the token is valid.
+The age of an imported token is unknown, but it is at least the time since you saved it. From
+330 days on, each launch says so on the error stream. Verification makes a bounded real request through Claude;
+selection alone does not claim the token is valid. It runs without your own hooks, reads no
+input, and tells a usage or spending limit apart from a dead token and a blocked account.
 
 ## Use your ordinary claude command
 
@@ -90,6 +113,22 @@ TERMINAL ONCE** notice after the full-screen UI closes, with the activation comm
 on its own line outside the box for easy copying. If shell setup reports failure, resolve it first;
 opening another terminal alone cannot repair a failed installation.
 
+### Use another account for one launch
+
+Set `CAUTH_ALIAS` to a saved alias to use that account without changing your selection:
+
+```bash
+CAUTH_ALIAS=work claude
+```
+
+This launch uses that account's token even when the terminal already has another sign-in.
+If the alias is not saved, Claude does not start. `cauth status` shows which account the
+terminal uses while `CAUTH_ALIAS` is set, and the date each token was saved. The menu,
+`cauth switch`, and `cauth verify` name that account too.
+
+In `cauth status --json`, `terminal_account` is the account this terminal uses, and `notes`
+holds the lines that `cauth status` prints about `CAUTH_ALIAS` and other sign-ins.
+
 ### Integration details
 
 `cauth run -- <Claude arguments>` works immediately, including interactive sessions and
@@ -105,16 +144,27 @@ Cauth does not create, rename, or edit those shortcuts. The same shell block als
 secret-free `claude` launcher (`~/.config/claude-oauth/bin/claude`) first on `PATH`, so
 scripts, tmux command strings and `command claude` get the token too. A launch through
 that launcher keeps any authentication the caller already set, such as the token a
-running Claude session hands its child processes. Only a launch by absolute path to
+running Claude session hands its child processes. If that is an `ANTHROPIC_API_KEY`, one
+line on the error stream says that Claude may bill it per token; `cauth status` and
+`cauth doctor` say so too. They also say when the terminal has its own
+`CLAUDE_CODE_OAUTH_TOKEN`, which scripts keep using after a switch. Only a launch by absolute path to
 Claude's own executable bypasses Cauth.
 
 Every Cauth command repairs the launcher and the shell block when they are missing or
 out of date, once a token is selected. Terminals opened before the shell block existed
 cannot be repaired from outside; run `exec bash` in them once, or close them.
 
-Setup-tokens do not support Remote Control; Claude answers `--remote-control` with a
-`/login` prompt. Cauth removes that flag (and its optional name) from token launches
-and prints a one-line notice.
+Setup-tokens do not support [Remote Control](https://code.claude.com/docs/en/remote-control#remote-control-requires-a-full-scope-login-token).
+Cauth removes `--remote-control` / `--rc` (and their optional name) from token launches
+and prints a one-line notice. It also supplies per-session settings to disable Remote
+Control and its automatic startup. Removing a CLI flag alone is insufficient when
+`remoteControlAtStartup` is enabled in Claude settings: ordinary chat can work while
+the interactive UI still displays a Remote Control `/login` failure.
+Global and project settings files are not changed. If you pass `--settings`, Cauth
+keeps its other keys. On Linux and macOS, settings given as text are passed on as text. A
+settings file goes through a private temporary copy, removed when Claude exits. As in
+Claude, the last `--settings` value wins. Invalid settings stop the launch rather
+than silently discarding your configuration.
 Other shells receive manual setup instructions. If setup fails, the token is retained
 and Cauth displays a retry instruction; `cauth run` remains available.
 
@@ -135,14 +185,45 @@ Fish: `cauth shell-init fish | source`; add that line to `config.fish` for persi
 The function contains no token. It loads the selected token afresh on each launch.
 To uninstall the integration, remove your saved tokens first (or run `cauth reset --yes`),
 then remove the marked Cauth block. While a token is selected, Cauth restores the block.
+With no token selected, `claude` and `cauth run` still start Claude, with a one-line notice
+and without your saved token. Sign-in settings the terminal already has, such as an API key,
+stay removed on that path. A `CAUTH_ALIAS` that is not saved, or a damaged store, still stops.
 
-Cauth supplies `CLAUDE_CODE_OAUTH_TOKEN` only to the Claude child process. It removes
-inherited API-key, bearer-token, provider, profile, and custom-endpoint overrides from
-that child environment. It does not export secrets to the parent shell or rewrite live
+On Linux and macOS, Claude replaces the `cauth run` process, so Ctrl+C, stop signals, and
+the exit code are Claude's own. Cauth stays open only to delete the temporary copy of a
+`--settings` file (or of settings text too long for one argument), or to bring its menu back. On Windows it always stays open.
+
+Cauth supplies `CLAUDE_CODE_OAUTH_TOKEN` only to the Claude process. It removes
+inherited API-key, bearer-token, provider, profile, federation, and custom-endpoint
+overrides from that environment. It does not export secrets to the parent shell or rewrite live
 browser credential files. Already-running Claude processes retain their original token;
 start a new session after changing accounts. Launches by absolute path to Claude's own
-executable do not use Cauth's selection. `--bare` is rejected because Claude ignores
-the OAuth environment variable in that mode. Setup-tokens do not support Remote Control.
+executable do not use Cauth's selection. Claude ignores the OAuth environment variable in
+`--bare` mode, so `--bare` is rejected, with one exception: a script's `claude` that has
+`ANTHROPIC_API_KEY`, a provider such as Bedrock, or an `apiKeyHelper` in `--settings` starts
+unchanged. The typed `claude` and `cauth run` drop an API key, so `--bare` always stops there.
+With `CLAUDE_CODE_SIMPLE=1`, which turns the same mode on, Claude starts and one line says
+that it ignores your saved token. Setup-tokens do not support Remote Control.
+
+### Claude asks me to log in
+
+Check these causes in order, once a token is selected:
+
+- **Old terminal.** A terminal opened before the Cauth shell block existed still runs
+  Claude's own executable, and Cauth commands run there print a `cauth:` line saying so.
+  Run `exec bash` (or `exec zsh`) in that terminal once, or close it.
+- **`--remote-control`.** Setup-tokens cannot use Remote Control; Claude answers the
+  flag with a `/login` prompt. Launches through Cauth drop the flag with a notice. Start
+  Claude without it.
+- **Launch by absolute path.** A script, alias, or tmux command that names Claude's own
+  executable by its full path skips Cauth. Change it to plain `claude` or `cauth run --`.
+- **Missing launcher or shell block.** `cauth doctor` reports the `claude` launcher, the
+  Cauth block in `~/.bashrc` or `~/.zshrc` (in `ZDOTDIR` when that is set), and whether this terminal's `PATH` has the
+  launcher, without reading tokens. `cauth doctor --fix` repairs the launcher and the
+  block; then run `exec bash` (or `exec zsh`) in terminals opened earlier.
+
+If the launcher prints `cauth: Cauth is missing`, reinstall Cauth. Claude still starts,
+but without your saved token.
 
 ## Existing browser profiles
 
@@ -177,8 +258,8 @@ To save a troubleshooting report outside the checkout in a POSIX shell, run
 
 Logs live at `~/.config/claude-oauth/logs/diagnostics.jsonl`, rotate at 1 MiB, and keep
 three previous files. On POSIX the log directory is mode 700 and files are mode 600.
-Each event has a UTC timestamp, process/session/operation IDs, durations, subprocess
-exit codes, and failure stack locations. Paste diagnostics record only character/line
+Each event has a UTC timestamp, process/session/operation IDs, durations, exit
+codes when known, and failure stack locations. Paste diagnostics record only character/line
 counts and whether the expected prefix was present. Tokens, pasted text, aliases,
 Claude prompts/arguments, environment values, subprocess output and exception messages
 are excluded. Reset retains these secret-free diagnostic events for troubleshooting.

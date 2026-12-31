@@ -21,12 +21,12 @@ _operation = contextvars.ContextVar("diagnostic_operation", default=None)
 _mutex = threading.RLock()
 _warned = False
 _NUMBERS = {"duration_ms", "returncode", "errno", "characters", "lines", "argument_count"}
-_BOOLS = {"has_prefix", "whitespace_removed", "generate", "replacing", "interactive",
+_BOOLS = {"has_prefix", "whitespace_removed", "generate", "replacing", "interactive", "token_supplied",
           "oauth_override", "api_key_override", "bearer_override", "provider_override", "endpoint_override"}
 _ENUMS = {
-    "kind": {"verified", "sign_in_required", "unavailable", "cancelled", "rate_limited"},
-    "reason": {"invalid_format", "missing_selection", "bare_mode", "hidden_input_unavailable",
-               "startup_file_unavailable"},
+    "kind": {"verified", "sign_in_required", "unavailable", "cancelled", "rate_limited", "account_blocked"},
+    "reason": {"invalid_format", "missing_selection", "unknown_alias", "bare_mode", "hidden_input_unavailable",
+               "startup_file_unavailable", "looks_cut"},
 }
 
 
@@ -148,6 +148,6 @@ def read_recent(limit=200):
     # Reading logs does not initialize or modify the store.
     for source in [*(Path(str(target) + f".{i}") for i in range(BACKUPS, 0, -1)), target]:
         if source.is_file() and not source.is_symlink():
-            with source.open(encoding="utf-8") as stream:
+            with source.open(encoding="utf-8", errors="backslashreplace") as stream:
                 records.extend(stream)
     return "".join(records)

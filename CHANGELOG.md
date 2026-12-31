@@ -5,10 +5,120 @@ All notable changes to Claude Cauth are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.3.4 - 2026-12-30
+
+### Changed
+
+- `install.sh` checks the new `cauth` command first and then swaps it for the old one in one
+  step. A launch during an install no longer meets a half-written command, and when a check
+  fails the old command stays.
+
+### Added
+
+- `README.md` says how to run Cauth from its own copy, apart from a checkout where its code is
+  edited, how to update that copy, and how to go back.
+
+## 0.3.3 - 2026-12-30
+
+### Changed
+
+- A script's `claude --bare` starts when it has an API key, a provider, or an `apiKeyHelper` in
+  `--settings`. Without one it still stops, and so does a typed `claude --bare`. Prompt text
+  after `--` is no longer read as the option. `CLAUDE_CODE_SIMPLE=1`, which turns on the same
+  mode, now gets one line saying that Claude ignores the saved token.
+- A pasted token that is shorter than usual, or shorter than the one it replaces, is saved only
+  after a yes. The first line of a wrapped token no longer replaces a good one.
+- The warning about a token near one year old also covers imported tokens, as "at least".
+- `cauth status` and `cauth doctor` say when this terminal has its own
+  `CLAUDE_CODE_OAUTH_TOKEN`. `cauth status --json` has `terminal_account` and `notes`.
 
 ### Fixed
 
+- A project's `PYTHONPATH`, `PYTHONHOME` or `PYTHONSAFEPATH` cannot stop the `cauth` and `claude`
+  commands, and Claude still gets them. **Run the installer again** to get this fix.
+- A byte that is not UTF-8 in a Cauth file gives the clear error message, and the `claude`
+  launcher starts Claude. `cauth logs` prints a log that has one. A damaged saved date no
+  longer stops a launch.
+- A notice that cannot be written, because the error stream is closed or full, no longer stops
+  a launch.
+- Shell setup works when the startup file has old-style letters, and keeps its line ends.
+- Zsh setup and `cauth doctor` use the `.zshrc` in `ZDOTDIR` when that is set.
+- `cauth legacy`: a login that Claude renewed during a failed check is saved to its profile
+  before the earlier account comes back.
+
+## 0.3.2 - 2026-12-29
+
+### Changed
+
+- A token launch also removes the Mantle, Claude Platform on AWS, Claude on Google Cloud and
+  gateway provider switches, and `ANTHROPIC_FEDERATION_RULE_ID`. The `claude` launcher on
+  `PATH` keeps these, and `ANTHROPIC_PROFILE`, when the caller set them. A provider switch set
+  to `0` or `false` counts as off, so the launcher still supplies your token.
+- When a script's `claude` keeps an `ANTHROPIC_API_KEY`, one line on the error stream says
+  that it may be billed per token. `cauth status` and `cauth doctor` name it too.
+- `cauth verify` runs without your own hooks and reads no input, so it cannot use up a script's own.
+
+### Fixed
+
+- `cauth verify` names a session, spending or credit limit as a limit, and a disabled
+  organization as a blocked account. A busy server is no longer called a usage limit.
+- `-h` or `--help` after a command prints help. Before, `cauth login --help` started a
+  sign-in for an account named `--help`. `cauth run` still hands these options to Claude.
+- A new account name cannot start with a dash. A saved one keeps working.
+
+## 0.3.1 - 2026-12-29
+
+### Fixed
+
+- `--settings` given as text is passed on as text on Linux and macOS, so Claude takes over
+  the process as in other launches. A stop signal reaches Claude and no `cauth-launch-`
+  folder is left behind. A settings file, or text of 128 KiB or more, still goes through a
+  private temporary copy.
+- Saving, renaming and removing a token wait up to 2 seconds for another Cauth process, as
+  `cauth switch` and `cauth verify` do. `cauth login` and `cauth add` stop at a damaged token
+  store before the sign-in, not after it. If a save still fails, Cauth says the new token can
+  be saved with `cauth add`.
+- The `claude` shell function and `cauth run` start Claude with a one-line notice when no
+  token is selected, for example after `cauth reset --yes`. Before, they refused.
+- The menu, `cauth switch` and `cauth verify` name the account `CAUTH_ALIAS` makes this
+  terminal use.
+- The test for a file that cannot be read passes as root too, as on the build server.
+
+### Security
+
+- `scripts/publish-public.sh` refuses text shaped like a real Claude token, GitHub token,
+  AWS key or private key, also when the private word list does not name it.
+- The same script now also finds OpenAI style keys, and keys and private words in UTF-16
+  text. Its private lists work with Windows line ends, spaces around a line or a byte-order
+  mark. Before, such a word never matched and the check looked clean. A list that is a named
+  pipe or is saved as UTF-16 stops the publish.
+
+## 0.3.0 - 2026-12-26
+
+### Fixed
+
+- Ctrl+C during `cauth run` lets Claude finish its own clean-up and passes on Claude's
+  exit code. Before, Cauth killed Claude after a quarter second and said "No new token
+  saved". A stop signal sent to the launcher now reaches Claude too, except in the cases
+  below where Cauth stays open.
+- The diagnostic log now records whether Cauth gave a plain `claude` launch a token, and
+  when `CAUTH_ALIAS` names an account that is not saved. Both were dropped before. A
+  launch that already had its own sign-in is recorded as not given one.
+- The tests pass inside a chat started by Cauth and on a machine without Claude.
+- `install.sh` deletes only a Python environment it made itself. If `CAUTH_VENV` points
+  at any other folder without a working Python, even a project that is an environment, it
+  stops and leaves the folder as it was. An environment made by an older version outside
+  the default folder has no mark, so if it breaks, move it away before you reinstall.
+- `cauth reset --yes` also deletes temp files that a crash left behind. They can hold
+  tokens.
+- `cauth switch` and `cauth verify` wait up to 2 seconds for another Cauth process to
+  finish instead of failing at once.
+- `cauth verify` says "Sign-in required" when Claude reports a revoked or invalid token.
+  Before, it said the check could not be done.
+- Disable Remote Control and automatic startup for token-based sessions, including
+  launches through `cc`. A persisted `remoteControlAtStartup: true` previously bypassed
+  flag removal and displayed `/login` even with a working token. Preserve caller-supplied
+  settings, handle the `--rc` alias, and test account switching through literal `cc`.
 - Stop random login prompts from plain `claude`/`cc` launches that skipped the shell
   function (old terminals, scripts, tmux commands, `command claude`). The shell block now
   puts a secret-free `claude` launcher first on `PATH` that supplies the selected token,
@@ -17,6 +127,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   block once a token is selected.
 - Remove `--remote-control` from token launches with a notice. Setup-tokens cannot use
   Remote Control and Claude answered it with a `/login` prompt.
+- Cauth commands run from a bash or zsh terminal opened before the shell block existed
+  print one line telling you to run `exec bash` (or `exec zsh`) there once.
+- The `claude` launcher still starts Claude, with a one-line notice, when the Cauth
+  command it points at is missing, instead of failing with "not found".
+- Cauth moves its shell block to the end of `.bashrc` or `.zshrc` when a later line
+  changes `PATH`, so that line cannot push the launcher off the front.
+- The automatic repair takes Cauth's operation lock and skips quietly while another
+  Cauth operation holds it, so parallel launches never race on the startup file.
+- Cauth keeps only its newest 3 `.bashrc`/`.zshrc` backups (`<name>.cauth-backup-*`)
+  and leaves every other file in that folder alone.
 
 - Make normal `claude`/`cc` launches the primary post-setup guidance. Every successful
   token save/renew/select explains how to activate an existing terminal once, and that
@@ -54,6 +174,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `CAUTH_ALIAS=<alias> claude` uses another saved account for one launch. It is now in
+  `cauth --help` and the README, and `cauth status` names the account it picks.
+- `cauth status` shows the date each token was saved and how many days ago that was.
+- `cauth doctor` checks the `claude` launcher, the Cauth block in `.bashrc` or `.zshrc`,
+  and whether this terminal's `PATH` has the launcher, without reading tokens.
+  `cauth doctor --fix` runs the same repair every token command runs.
+- README section "Claude asks me to log in" lists the four causes and their fixes: an
+  old terminal, `--remote-control`, a launch by absolute path, and `cauth doctor --fix`.
+- `cauth run` warns on stderr once a setup-token is 330 or more days old, since
+  setup-tokens last one year, and names `cauth login <alias>` to renew it.
+
 - Automatic private rotating JSON diagnostics for token lifecycle, paste validation,
   Claude launches, verification and cleanup. `cauth logs` and the UI's g key show recent
   events without tokens, pasted text, prompts, aliases or raw exception messages.
@@ -69,6 +200,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- On Linux and macOS, Claude takes over the `cauth run` process instead of running under
+  it, so no idle Cauth process stays open for each chat. The diagnostic log no longer has
+  `claude.exit` or `claude.launch.complete` lines for these launches. Cauth still stays
+  open when you pass `--settings`, when you launch from its menu, and on Windows.
 - Remote installers require an explicit `CAUTH_REPO_URL`; local-checkout installation
   is unchanged. Private project notes and infrastructure references are removed from
   the source tree in preparation for public distribution.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 import threading
 
 from rich.console import Console
@@ -115,14 +116,17 @@ class TokenHome(Screen):
             target = highlighted if highlighted in aliases else data["active"]
             if aliases:
                 listing.index = aliases.index(target) if target in aliases else 0
-            active_info = data["accounts"].get(data["active"], {})
+            # What a launch from this terminal uses: CAUTH_ALIAS wins over the selection.
+            current = os.environ.get("CAUTH_ALIAS") or data["active"]
+            current_info = data["accounts"].get(current, {})
+            note = tokenauth.override_note(data["accounts"])
             count = len(data["accounts"])
             self.query_one("#token-status", Static).update(
-                f"Selected: {data['active'] or 'none'}\n"
+                f"Selected: {data['active'] or 'none'}\n" + (note + "\n" if note else "") +
                 f"{count} saved {'account' if count == 1 else 'accounts'} · "
-                + cauth.check_description(active_info.get("last_check"))
+                + cauth.check_description(current_info.get("last_check"))
             )
-            self.query_one("#launch", Button).disabled = not bool(data["active"])
+            self.query_one("#launch", Button).disabled = not current_info
             self.query_one("#token-hint", Static).update(
                 "Enter Select · c Launch · ? Help" if aliases else "Create or import your first account."
             )
@@ -152,7 +156,8 @@ class TokenHome(Screen):
         try:
             notice = tokenauth.select(event.item.alias)
             self.refresh_accounts()
-            self.message(f"Selected {event.item.alias}. Press v to verify.\n{notice}")
+            note = tokenauth.override_note(tokenauth.load()["accounts"]) or "Press v to verify."
+            self.message(f"Selected {event.item.alias}. {note}\n{notice}")
         except (cauth.CauthError, OSError) as exc:
             self.message(str(exc))
 
@@ -217,10 +222,11 @@ class TokenHome(Screen):
     def _verify(self):
         cauth._local_operation.cancel_event = self.app.cancel_probe
         try:
-            self.app.call_from_thread(self.message, "Checking the selected token with Claude...")
-            result = tokenauth.verify()
+            account = tokenauth.selected()
+            self.app.call_from_thread(self.message, f"Checking {account[0]} with Claude...")
+            result = tokenauth.verify(account)
             self.app.call_from_thread(self.refresh_accounts)
-            self.app.call_from_thread(self.message, result.summary + ("\n" + result.output if not result.ok else ""))
+            self.app.call_from_thread(self.message, f"{account[0]}: {result.summary}" + ("\n" + result.output if not result.ok else ""))
         except (cauth.CauthError, OSError) as exc:
             self.app.call_from_thread(self.message, str(exc))
         finally:
@@ -239,7 +245,8 @@ class TokenHome(Screen):
             "Accounts\n"
             "Enter selects an account; c launches Claude with that selection.\n"
             "a creates a long-lived token; i imports one; l replaces the highlighted token.\n"
-            "v checks the selected token; e renames; r forgets; d opens cleanup; g shows logs.\n\n"
+            "v checks the selected token; e renames; r forgets; d opens cleanup; g shows logs.\n"
+            "With CAUTH_ALIAS set, launch and verify use the account it names instead.\n\n"
             "Use plain claude with the selected token:\n"
             "Every create/import/renew/select checks Bash/Zsh startup integration.\n"
             "An existing terminal must load it once; Cauth cannot refresh its parent shell.\n"
@@ -287,7 +294,7 @@ class TokenTextScreen(Screen):
 class TokenApp(SafeApp):
     ENABLE_COMMAND_PALETTE = False
     CSS = CSS + """
-#token-status { height: auto; max-height: 6; margin: 0 1; padding: 0 1; border: round $primary; }
+#token-status { height: auto; max-height: 8; margin: 0 1; padding: 0 1; border: round $primary; }
 #tokens { height: 1fr; min-height: 3; margin: 0 1; border: round $panel; border-title-color: $text-muted; }
 #token-hint { height: 1; margin: 0 2; color: $text-muted; }
 #token-actions { height: 3; margin: 0 1; }

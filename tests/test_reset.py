@@ -56,6 +56,37 @@ def test_clear_unfinished_login_keeps_new_credentials_and_saved_accounts(live_lo
     assert cauth.read_live_state().email == "bob@example.test"
 
 
+def test_reset_removes_temp_files_left_by_a_crash(live_login):
+    live_login("alice")
+    cauth.register_live_as("alice")
+    # stage_json stops where a crash would: the temp file is written, never moved in place.
+    left = [
+        cauth.stage_json(path, {"token": "fixture"})
+        for path in (
+            cauth.CONFIG_DIR / "tokens.json",
+            cauth.CONFIG_DIR / ".transaction.json",
+            cauth.CONFIG_DIR / ".pending-login.json",
+            *cauth.profile_paths("alice"),
+            cauth.LIVE_CREDENTIALS,
+            cauth.LIVE_CLAUDE_JSON,
+        )
+    ]
+    folders = {path.parent for path in left}
+    assert len(folders) == 4
+    for folder in folders:
+        fd, name = cauth.tempfile.mkstemp(prefix=".cauth-restore-", dir=folder)
+        cauth.os.close(fd)
+        left.append(cauth.Path(name))
+    kept = [folder / name for folder in folders
+            for name in ("notes.json.abcd1234.tmp", ".claude.json.backup.tmp")]
+    for path in kept:
+        path.write_text("keep")
+
+    cauth.reset_logins()
+    assert [path for path in left if path.exists()] == []
+    assert all(path.read_text() == "keep" for path in kept)
+
+
 @pytest.mark.parametrize("command", ["reset", "clear-login"])
 @pytest.mark.parametrize("args", [[], ["alice"], ["--yes", "extra"]])
 def test_cleanup_requires_explicit_cli_confirmation(live_login, command, args):

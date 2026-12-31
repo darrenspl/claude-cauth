@@ -10,7 +10,7 @@ This stores a copy of each account's pair under an alias and swaps them in place
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.3.4"
 
 import base64
 import functools
@@ -68,7 +68,7 @@ USAGE = """usage: cauth [command]
   add <alias>           save the current login under an alias
   rename <old> <new>     change a saved label
   remove <alias>        forget profile and backups; keep live Claude login
-  doctor                check installation without reading credentials
+  doctor [--fix]        check installation without reading credentials; --fix repairs launcher
   recover               restore a pending operation/login snapshot
   rebuild               rebuild index from valid saved pairs; retain old index
   clear-login --yes      discard unfinished-login marker; keep current credentials
@@ -116,15 +116,40 @@ class ClaudeProbeResult:
             return "cancelled"
         if self.returncode in (124, 126, 127):
             return "unavailable"
+        if "temporarily limiting requests" in text:
+            return "unavailable"  # The server is busy: "(not your usage limit)".
         if any(
-            word in text for word in ("rate limit", "rate_limit", "429", "usage limit")
+            phrase in text
+            for phrase in (
+                "organization has been disabled",
+                "organization has disabled claude subscription access",
+                "oauth_org_not_allowed",
+            )
         ):
+            return "account_blocked"
+        if any(
+            word in text
+            for word in (
+                "rate limit",
+                "rate_limit",
+                "usage limit",
+                "you've hit your",
+                "spend limit reached",
+                "credit balance is too low",
+                "out of usage credits",
+                "usage credits ran out",
+            )
+        ) or re.search(r"\b429\b", text):  # Not a 429 inside a request number.
             return "rate_limited"
         if any(
             word in text
             for word in (
                 "oauth session expired",
                 "oauth token has expired",
+                "oauth token revoked",
+                "token has been revoked",
+                "oauth access token is invalid",
+                "invalid bearer token",
                 "not logged in",
                 "invalid authentication",
                 "invalid oauth",
@@ -141,7 +166,8 @@ class ClaudeProbeResult:
         return {
             "verified": "PASS: Claude accepted this login.",
             "sign_in_required": "FAIL: Sign-in required.",
-            "rate_limited": "Could not check: usage limit reached. Try again later.",
+            "account_blocked": "FAIL: Claude has blocked this account or its organization. A new sign-in will not help. Ask its admin or Claude support.",
+            "rate_limited": "Could not check: usage or spending limit reached. Try again later.",
             "cancelled": "Check cancelled.",
             "unavailable": "Could not check: authentication is unknown. Retry or check Claude/network setup.",
         }[self.kind]
@@ -179,15 +205,22 @@ class ValidationReport:
         return self.probe.ok
 
 
+# How long a caller that asks to wait gives another Cauth process to finish, in seconds.
+LOCK_WAIT = 2
+
 # State shared by all UI and CLI paths. Paths are derived at call time for test isolation.
 _local_operation = threading.local()
 _operation_mutex = threading.RLock()
 
 
 @contextmanager
-def operation_lock():
-    """Serialize Cauth writers across threads and processes, without blocking the UI."""
-    if not _operation_mutex.acquire(blocking=False):
+def operation_lock(wait: float = 0):
+    """Serialize Cauth writers across threads and processes, without blocking the UI.
+
+    A busy lock fails at once unless the caller passes `wait`, the seconds to keep trying.
+    """
+    deadline = time.monotonic() + wait
+    if not _operation_mutex.acquire(timeout=wait):
         raise CauthError(
             "Another account operation is running. Wait for it to finish, then retry."
         )
@@ -198,24 +231,28 @@ def operation_lock():
             ensure_store()
             handle = open(CONFIG_DIR / ".operation.lock", "a+b")
             os.chmod(handle.name, FILE_MODE)
-            try:
-                if os.name == "nt":
-                    import msvcrt
+            while True:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
 
-                    handle.seek(0)
-                    if not handle.read(1):
-                        handle.write(b"0")
-                        handle.flush()
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
+                        handle.seek(0)
+                        if not handle.read(1):
+                            handle.write(b"0")
+                            handle.flush()
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
 
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as exc:
-                raise CauthError(
-                    "Another Cauth process is working. Wait, then retry."
-                ) from exc
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if time.monotonic() >= deadline:
+                        raise CauthError(
+                            "Another Cauth process is working. Wait, then retry."
+                        ) from exc
+                    time.sleep(0.05)
             _local_operation.locked = True
         yield
     finally:
@@ -334,10 +371,10 @@ def transactional(function):
                     "A browser login is pending in another session. Finish it or open Recovery."
                 )
             snapshot = snapshot_files(managed_files())
-            atomic_write_json(
-                journal, {"files": snapshot, "operation": function.__name__}
-            )
+            record = {"files": snapshot, "operation": function.__name__}
+            atomic_write_json(journal, record)
             _local_operation.transaction = True
+            _local_operation.record = record
             try:
                 result = function(*args, **kwargs)
             except BaseException as failure:
@@ -368,6 +405,15 @@ def transactional(function):
                 _local_operation.transaction = False
 
     return wrapped
+
+
+def keep_profiles_on_rollback() -> None:
+    """Make the saved profiles as they are now part of what a rollback or recovery restores."""
+    record = _local_operation.record
+    record["files"].update(
+        snapshot_files([p for p in managed_files() if p.parent == PROFILES_DIR])
+    )
+    atomic_write_json(CONFIG_DIR / ".transaction.json", record)
 
 
 def recover_transaction() -> None:
@@ -441,6 +487,7 @@ def check_description(check: dict | None) -> str:
         "unavailable": "Could not check",
         "cancelled": "Cancelled",
         "sign_in_required": "Sign-in required",
+        "account_blocked": "Account blocked",
         "rate_limited": "Usage limited",
     }
     stamp = check.get("at")
@@ -548,6 +595,25 @@ def clear_unfinished_login() -> None:
         complete_login()
 
 
+def crash_leftovers() -> list[Path]:
+    """Temp files a crash left beside the files Cauth writes. They can hold whole tokens.
+
+    Only the exact names Cauth stages: mkstemp puts 8 characters where `rand` is.
+    """
+    rand = "[a-z0-9_]{8}"
+    found = []
+    for directory, names in (
+        (CONFIG_DIR, r"(tokens|accounts|\.transaction|\.pending-login)\.json"),
+        (PROFILES_DIR, r".+\.(credentials|oauth)\.json"),
+        (LIVE_CREDENTIALS.parent, re.escape(LIVE_CREDENTIALS.name)),
+        (LIVE_CLAUDE_JSON.parent, re.escape(LIVE_CLAUDE_JSON.name)),
+    ):
+        ours = re.compile(rf"{names}\.{rand}\.tmp|\.cauth-restore-{rand}")
+        if directory.is_dir():
+            found += [p for p in directory.iterdir() if ours.fullmatch(p.name) and p.is_file()]
+    return found
+
+
 @diagnostics.traced("login.reset")
 def reset_logins() -> None:
     """Explicit, retryable purge of file-backed logins, including damaged recovery state.
@@ -568,6 +634,7 @@ def reset_logins() -> None:
             CONFIG_DIR / ".pending-login.json",
             CONFIG_DIR / ".transaction.json",
             *sorted(CONFIG_DIR.glob("accounts.pre-rebuild-*.bak")),
+            *crash_leftovers(),
             *[p for p in managed_files() if p not in (ACCOUNTS_JSON, LIVE_CLAUDE_JSON)],
         ]
         # Preflight before removing anything; never recurse into unexpected directories.
@@ -694,6 +761,11 @@ def read_json(path: Path) -> Any:
     except json.JSONDecodeError as exc:
         raise CauthError(
             f"{path} is not valid JSON (line {exc.lineno}, column {exc.colno}). "
+            "Refusing to touch it. Fix or restore that file first."
+        ) from exc
+    except (ValueError, RecursionError) as exc:  # Such as a byte that is not UTF-8.
+        raise CauthError(
+            f"{path} is not valid JSON (damaged text). "
             "Refusing to touch it. Fix or restore that file first."
         ) from exc
     except OSError as exc:
@@ -1126,6 +1198,9 @@ def run_claude_probe(timeout_seconds: int = 90, *, oauth_token: str | None = Non
         "--strict-mcp-config",
         "--mcp-config",
         '{"mcpServers":{}}',
+        # The check needs no house hooks. They only cost time.
+        "--settings",
+        '{"disableAllHooks":true}',
     ]
     env = os.environ.copy()
     # The TUI refuses these overrides before switching. Remove them here too so this
@@ -1141,6 +1216,7 @@ def run_claude_probe(timeout_seconds: int = 90, *, oauth_token: str | None = Non
             completed = subprocess.run(
                 argv,
                 env=env,
+                stdin=subprocess.DEVNULL,  # Claude would read a script's own input.
                 capture_output=True,
                 text=True,
                 errors="replace",
@@ -1150,6 +1226,7 @@ def run_claude_probe(timeout_seconds: int = 90, *, oauth_token: str | None = Non
             process = subprocess.Popen(
                 argv,
                 env=env,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -1283,7 +1360,8 @@ def switch_with_probe(
     """Switch, prove the target with Claude, and roll back a failed selection.
 
     Verification and installed identity are separate facts. Failed checks preserve the
-    parked target and restore the previous alias without syncing the rejected live pair.
+    parked target and restore the previous alias without syncing the rejected live pair,
+    unless Claude renewed the login during the check. Then the parked copy can be dead.
     """
     data = load_accounts()
     previous = account_status()["installed"] or data.get("active")
@@ -1301,7 +1379,16 @@ def switch_with_probe(
         return SwitchProbeOutcome(target, previous, probe)
     if previous and previous != target and previous in data["accounts"]:
         try:
-            # Do not sync a rejected target over its preserved profile.
+            # Do not sync a rejected target over its preserved profile, except a renewed login.
+            for last_try in (False, False, True):
+                if not login_was_renewed(target):
+                    break
+                try:
+                    sync_back(target)
+                except ExternalChangeError:  # Another session renewed it again just now.
+                    if last_try:
+                        raise
+            keep_profiles_on_rollback()
             activate(previous)
             current = load_accounts()
             current["active"] = previous
@@ -1407,6 +1494,16 @@ def live_matches_profile(alias: str) -> bool:
         return False
 
     return identities_match(read_json(oauth_path), live_identity())
+
+
+def login_was_renewed(alias: str) -> bool:
+    """Whether the live login is this alias with a complete pair its profile does not have."""
+    try:
+        return live_matches_profile(alias) and read_json(LIVE_CREDENTIALS) != read_json(
+            profile_paths(alias)[0]
+        )
+    except CauthError:  # A damaged live file holds nothing to keep.
+        return False
 
 
 @transactional
@@ -1992,8 +2089,13 @@ def cmd_status(as_json: bool = False) -> int:
     return 0
 
 
-def doctor() -> int:
-    """Nonmutating installation checks; no credential reads or store creation."""
+def doctor(fix: bool = False) -> int:
+    """Installation checks; no credential reads or store creation. Only `fix` changes
+    files, through the same repair every token command runs."""
+    import tokenauth
+
+    if fix:
+        tokenauth.heal(hint=False)
     checks = [
         ("Python 3.9+", sys.version_info >= (3, 9)),
         ("Claude executable on PATH", os.path.isabs(claude_executable())),
@@ -2005,8 +2107,33 @@ def doctor() -> int:
         checks.append(("Terminal UI imports", callable(tui.run_tui) and callable(tokenui.run_tui)))
     except ImportError:
         checks.append(("Terminal UI imports: rerun the checkout's installer", False))
+    shell = Path(os.environ.get("SHELL", "")).name
+    # The launcher exists only for bash/zsh token users; the store's presence is checked
+    # without opening it.
+    if shell in ("bash", "zsh") and tokenauth.path().exists():
+        launcher = tokenauth.launcher_dir() / "claude"
+        startup = tokenauth.startup_file(shell)
+        name = f"~/{startup.name}" if startup.parent == Path.home() else str(startup)
+        try:
+            text = tokenauth.read_startup(startup)
+        except OSError:
+            text = ""
+        launcher_checks = [
+            ("Claude launcher present and executable",
+             launcher.is_file() and os.access(launcher, os.X_OK)),
+            (f"Cauth block in {name}", all(mark in text for mark in tokenauth.SHELL_BLOCK)),
+            ("Launcher directory on this terminal's PATH", tokenauth.launcher_on_path()),
+        ]
+        checks += launcher_checks
+        repair = not all(ok for _, ok in launcher_checks)
+    else:
+        repair = False
     for label, ok in checks:
         print(f"{'OK' if ok else 'MISSING'}: {label}")
+    if repair:
+        print(f"Repair: run 'cauth doctor --fix', then 'exec {shell}' in terminals opened earlier.")
+    for note in tokenauth.sign_in_notes():
+        print(f"NOTE: {note}")
     print(f"Application: {Path(__file__).resolve()}")
     print(f"Interpreter: {sys.executable}")
     print(f"Credential location: {LIVE_CREDENTIALS}")
@@ -2042,6 +2169,9 @@ def legacy_main(argv: list[str] | None = None) -> int:
     if cmd in ("--help", "-h", "help") and not rest:
         print(USAGE)
         return 0
+    if "-h" in rest or "--help" in rest:
+        print(USAGE)
+        return 0
     aliases = {"st": "status", "ls": "list", "rm": "remove"}
     cmd = aliases.get(cmd, cmd)
     arity = {
@@ -2060,7 +2190,8 @@ def legacy_main(argv: list[str] | None = None) -> int:
         "reset": 1,
     }
     structured = cmd in ("status", "verify") and rest == ["--json"]
-    if cmd not in arity or (not structured and len(rest) != arity[cmd]):
+    fix = cmd == "doctor" and rest == ["--fix"]
+    if cmd not in arity or (not (structured or fix) and len(rest) != arity[cmd]):
         print(USAGE, file=sys.stderr)
         return 2
     if cmd in ("clear-login", "reset") and rest != ["--yes"]:
@@ -2077,7 +2208,7 @@ def legacy_main(argv: list[str] | None = None) -> int:
             print("Environment tokens, OS keychains and server-side sessions are not cleared.")
             return 0
         if cmd == "doctor":
-            return doctor()
+            return doctor(fix)
         if cmd == "status":
             return cmd_status(structured)
         if cmd == "list":
@@ -2142,10 +2273,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if argv[:1] == ["legacy"]:
             return legacy_main(argv[1:])
+        if argv[:1] != ["run"] and ("-h" in argv or "--help" in argv):  # run hands them to Claude.
+            import tokenauth
+            print(tokenauth.HELP)
+            return 0
         if argv[:1] and argv[0] in ("reset", "clear-login", "doctor", "--version", "-V", "version"):
             return legacy_main(argv)
         import tokenauth
-        if argv[:1] and argv[0] in ("--help", "-h", "help"):
+        if argv[:1] == ["help"]:
             print(tokenauth.HELP)
             return 0
         return tokenauth.main(argv)
@@ -2153,7 +2288,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except (KeyboardInterrupt, EOFError):
-        print("Cancelled. No new token saved.", file=sys.stderr)
+        print("Cancelled." if argv[:1] == ["run"] else "Cancelled. No new token saved.", file=sys.stderr)
         return 130
 
 

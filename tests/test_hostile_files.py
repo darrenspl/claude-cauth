@@ -9,13 +9,18 @@ show a message instead of dying with a traceback.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
+import subprocess
+import sys
 
 import pytest
 
 import cauth
+import tokenauth
+import tokenui
 from conftest import make_credentials, posix_modes_only
 
 
@@ -43,6 +48,38 @@ def test_corrupt_accounts_json_halts(isolated_store):
 
     with pytest.raises(cauth.CauthError, match="not valid JSON"):
         cauth.load_accounts()
+
+
+@posix_modes_only
+def test_a_byte_that_is_not_utf8_never_stops_claude(isolated_store, tmp_path):
+    """The real launcher starts Claude with one notice, and status prints one error line."""
+    tokenauth.save("alice", "sk-ant-oat01-FIXTURE-alice")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "claude").write_text('#!/bin/sh\necho "started $*"\n')
+    (fake_bin / "claude").chmod(0o700)
+    tokenauth.path().write_bytes(b'{"active": "\xff"}')
+    cauth.ACCOUNTS_JSON.write_bytes(b"\xff")
+    env = dict(os.environ, PATH=f"{fake_bin}:/usr/bin:/bin")
+
+    def cauth_command(*argv, **extra):
+        return subprocess.run([sys.executable, cauth.__file__, *argv], env={**env, **extra},
+                              capture_output=True, text=True)
+
+    started = cauth_command("run", "--", "-p", "hi", CAUTH_SHIM="1")
+    assert (started.returncode, started.stdout) == (0, "started -p hi\n"), started.stderr
+    assert started.stderr.count("\n") == 1 and "Starting Claude without a saved token." in started.stderr
+    for command in (["status"], ["legacy", "status"]):
+        stopped = cauth_command(*command)
+        assert (stopped.returncode, stopped.stdout) == (1, "")
+        assert stopped.stderr.startswith("error: ") and stopped.stderr.count("\n") == 1
+
+    async def drive():
+        app = tokenui.TokenApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert "Press d to reset." in str(app.screen.query_one("#token-status").render())
+    asyncio.run(drive())
 
 
 def test_accounts_json_holding_a_list_halts(isolated_store):
@@ -90,16 +127,12 @@ def test_corrupt_stored_profile_halts_without_touching_the_live_login(live_login
     assert json.loads(cauth.LIVE_CREDENTIALS.read_text()) == make_credentials("alice")
 
 
-@posix_modes_only
 def test_unreadable_file_becomes_cauth_error(isolated_store, tmp_path):
+    # A folder, not a mode 000 file: root can read any file, and the build server runs as root.
     target = tmp_path / "locked.json"
-    target.write_text("{}")
-    os.chmod(target, 0o000)
-    try:
-        with pytest.raises(cauth.CauthError, match="Cannot read"):
-            cauth.read_json(target)
-    finally:
-        os.chmod(target, 0o600)
+    target.mkdir()
+    with pytest.raises(cauth.CauthError, match="Cannot read"):
+        cauth.read_json(target)
 
 
 # --------------------------------------------------------------------------------------
